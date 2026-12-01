@@ -53,7 +53,7 @@ class Product(Base):
     # Цена в рублях (МойСклад хранит в копейках — делим на 100 при импорте)
     price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
 
-    # Остаток из МойСклад (для справки; на наличие/заказы НЕ влияет — см. available)
+    # Остаток из МойСклад. Для заказа нужен положительный остаток.
     stock: Mapped[int] = mapped_column(Integer, default=0)
 
     category_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("categories.id"), nullable=True)
@@ -68,7 +68,7 @@ class Product(Base):
     images_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Наличие товара — управляется вручную в админке (НЕ зависит от количества/остатка)
+    # Ручной флаг доступности товара, независимый от остатка.
     available: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     # Флаги из МойСклад (доп-поля «Новинка»/«Распродажа»/«Убойные цены»). Проставляются при обмене;
     # в каталоге сортируем убойные → новинки → спецпредложения → остальные и фильтруем по ним.
@@ -80,6 +80,10 @@ class Product(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
     synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    @property
+    def can_order(self) -> bool:
+        return self.is_active and self.available and self.stock > 0
 
     # Промо-категории товара (many-to-many; см. db/models/promo.py). secondary задан по имени
     # таблицы связи; сам модуль promo импортируется в конце файла (см. NB выше).

@@ -61,6 +61,7 @@ def create_order(payload: OrderIn, request: Request, db: Session = Depends(get_d
 
     Raises:
         HTTPException: 422, если хотя бы один ``product_id`` не найден в БД.
+        HTTPException: 409, если хотя бы один товар недоступен для заказа.
     """
     # Защита от спама заказами: не более 10 оформлений за 10 минут с одного IP.
     rate_limit(f"rl:order:{client_ip(request)}", limit=10, window_sec=600)
@@ -88,8 +89,15 @@ def create_order(payload: OrderIn, request: Request, db: Session = Depends(get_d
     if missing:
         raise HTTPException(status_code=422, detail=f"Товары не найдены: {missing}")
 
-    # Остаток НЕ списываем и не считаем: количество на сайте не меняется от заказов.
-    # Наличие товара управляется флагом `available` (вручную в админке), а не количеством.
+    # Эту проверку выполняем и для товаров, которые попали в корзину раньше.
+    unavailable = [product.name for product in products.values() if not product.can_order]
+    if unavailable:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Нет в наличии: {', '.join(unavailable)}. Удалите эти товары из корзины.",
+        )
+
+    # При положительном остатке можно заказать больше. Сам заказ остаток не меняет.
 
     # Считаем сумму и собираем позиции. Цена — витринная (с наценкой/скидкой), а не
     # базовая из МойСклад: в заказ и в выгрузку идёт фактическая цена, которую платит

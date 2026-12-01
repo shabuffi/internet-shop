@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.api.v1.endpoints.auth import _hash_password
+from app.db.models.order import Order
 from app.db.models.product import Product
 from app.db.models.user import User
 from app.services.pricing import percent_for
@@ -24,9 +25,10 @@ def _no_rate_limit(monkeypatch):
 
 @pytest.fixture
 def no_celery(monkeypatch):
-    """Глушим фоновую задачу уведомления, чтобы тест не лез в брокер Celery."""
+    """Глушим задачи уведомлений, чтобы тест не обращался к брокеру Celery."""
     import app.tasks.notify as notify_mod
     monkeypatch.setattr(notify_mod.notify_new_order, "delay", lambda *a, **k: None)
+    monkeypatch.setattr(notify_mod.notify_order_confirmation, "delay", lambda *a, **k: None)
 
 
 def _make_product(db, id="p-1", price=Decimal("100.00"), stock=5, active=True):
@@ -146,9 +148,9 @@ def test_create_order_empty_email_rejected(client, db_session, no_celery):
 
 # ─── остаток не считается ────────────────────────────────────────────────────
 
-def test_create_order_does_not_change_stock(client, db_session, no_celery):
-    """Заказ не меняет остаток (количество на сайте от заказов не зависит)."""
-    _make_product(db_session, id="p-1", stock=5, price=Decimal("2600.00"))
+def test_create_order_above_positive_stock_does_not_change_stock(client, db_session, no_celery):
+    """Можно заказать сверх положительного остатка. Заказ остаток не меняет."""
+    _make_product(db_session, id="p-1", stock=1, price=Decimal("2600.00"))
     resp = client.post("/api/v1/orders", json={
         "customer_name": "Иван", "customer_phone": "+79001234567",
         "customer_email": "buyer@example.ru",
@@ -156,20 +158,44 @@ def test_create_order_does_not_change_stock(client, db_session, no_celery):
         "items": [{"product_id": "p-1", "quantity": 2}],
     })
     assert resp.status_code == 201
+    assert resp.json()["items"][0]["quantity"] == 2
     db_session.expire_all()
-    assert db_session.get(Product, "p-1").stock == 5   # остаток не тронут
+    assert db_session.get(Product, "p-1").stock == 1
 
 
-def test_create_order_succeeds_with_zero_stock(client, db_session, no_celery):
-    """Заказ проходит даже при нулевом остатке (остаток больше не влияет)."""
-    _make_product(db_session, id="p-1", stock=0, price=Decimal("2000.00"))
+@pytest.mark.parametrize("stock", [0, -1])
+def test_create_order_rejects_nonpositive_stock(client, db_session, no_celery, stock):
+    _make_product(db_session, id="p-1", stock=stock, price=Decimal("2000.00"))
+    _make_product(db_session, id="p-2", price=Decimal("6000.00"))
     resp = client.post("/api/v1/orders", json={
         "customer_name": "Иван", "customer_phone": "+79001234567",
         "customer_email": "buyer@example.ru",
         "delivery_method": "pickup",
-        "items": [{"product_id": "p-1", "quantity": 3}],
+        "items": [{"product_id": "p-2", "quantity": 1}, {"product_id": "p-1", "quantity": 3}],
     })
-    assert resp.status_code == 201
+    assert resp.status_code == 409
+    assert "Нет в наличии: Товар" in resp.json()["detail"]
+    assert db_session.query(Order).count() == 0
+
+
+def test_cart_stock_returns_only_currently_orderable_products(client, db_session):
+    changing = _make_product(db_session, id="changing", stock=2)
+    _make_product(db_session, id="available", stock=7)
+    _make_product(db_session, id="inactive", stock=4, active=False)
+    hidden = _make_product(db_session, id="hidden", stock=4)
+    hidden.available = False
+    db_session.commit()
+    request = {"product_ids": ["changing", "available", "inactive", "hidden", "missing"]}
+
+    response = client.post("/api/v1/products/cart-stock", json=request)
+    assert response.status_code == 200
+    assert response.json() == {"changing": 2, "available": 7}
+
+    changing.stock = 0
+    db_session.commit()
+    response = client.post("/api/v1/products/cart-stock", json=request)
+    assert response.status_code == 200
+    assert response.json() == {"available": 7}
 
 
 def test_create_order_below_minimum_rejected(client, db_session, no_celery):
@@ -225,7 +251,6 @@ def test_create_order_rejected_for_inactive_user(client, db_session, no_celery):
     })
     assert resp.status_code == 403
     assert "активирована" in resp.json()["detail"]
-    from app.db.models.order import Order
     assert db_session.query(Order).count() == 0     # заказ не создан
 
 
@@ -243,7 +268,6 @@ def test_create_order_allowed_for_active_user(client, db_session, no_celery):
     })
     assert resp.status_code == 201
     assert float(resp.json()["total_amount"]) == 5400.0     # 6000 − 10%
-    from app.db.models.order import Order
     assert db_session.query(Order).one().user_id == user.id
 
 
@@ -270,7 +294,7 @@ def test_percent_for_treats_inactive_as_guest(db_session):
     assert percent_for(active) == Decimal("-10")
 
 
-def test_create_order_queues_notification(client, db_session, monkeypatch):
+def test_create_order_queues_notification(client, db_session, no_celery, monkeypatch):
     """Создание заказа ставит в очередь уведомление владельцу."""
     import app.tasks.notify as notify_mod
     queued = []

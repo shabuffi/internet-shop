@@ -2,7 +2,7 @@ import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 from sqlalchemy import select, func, case
 
 from app.core.config import settings
@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.db.models.product import Product, Category
 from app.db.models.promo import PromoCategory, MoySkladProperty, product_promo_categories
 from app.db.models.admin import ShopSettings
-from app.schemas.product import ProductOut, ProductListOut, CategoryOut, TopCategoryOut
+from app.schemas.product import CartStockIn, ProductOut, ProductListOut, CategoryOut, TopCategoryOut
 from app.services import media_variants
 from app.services.pricing import adjusted_price, percent_for as _percent_for
 from app.services import promo_service, search as search_service, top_categories
@@ -18,6 +18,18 @@ from app.api.v1.endpoints.auth import get_optional_user
 from app.db.models.user import User
 
 router = APIRouter(prefix="/products", tags=["Products"])
+
+
+@router.post("/cart-stock")
+def get_cart_stock(body: CartStockIn, db: Session = Depends(get_db)) -> dict[str, int]:
+    """Возвращает актуальные остатки доступных товаров из корзины."""
+    statement = (
+        select(Product)
+        .options(load_only(Product.id, Product.stock, Product.is_active, Product.available))
+        .where(Product.id.in_(body.product_ids))
+    )
+    return {product.id: product.stock for product in db.scalars(statement) if product.can_order}
+
 
 # Браузерный кэш картинки. max-age держим небольшим, а свежесть гарантируем ETag'ом по
 # имени файла + mtime/размеру: при замене фото в МойСклад ETag другой → браузер

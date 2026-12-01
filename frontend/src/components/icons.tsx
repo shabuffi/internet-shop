@@ -272,6 +272,14 @@ export function IconPlus(p: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function IconArrowDown(p: SVGProps<SVGSVGElement>) {
+  return (
+    <svg {...base} aria-hidden="true" {...p}>
+      <path d="M12 5v14m-5-5 5 5 5-5" />
+    </svg>
+  );
+}
+
 // (Material «whatshot»): внешнее пламя + внутренний язычок вырезом (fill-rule evenodd).
 export function IconFlame(p: SVGProps<SVGSVGElement>) {
   return (

@@ -86,6 +86,35 @@ export async function getProduct(id: string): Promise<Product> {
   return cleanProduct(await apiFetch<Product>(`/products/${id}`));
 }
 
+export async function getCartStock(productIds: string[], signal: AbortSignal): Promise<Record<string, number>> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  const timeout = setTimeout(abort, SERVER_FETCH_TIMEOUT_MS);
+  try {
+    const requests = [];
+    for (let offset = 0; offset < productIds.length; offset += 500) {
+      const batch = productIds.slice(offset, offset + 500);
+      requests.push(fetch("/api/v1/products/cart-stock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_ids: batch }),
+        cache: "no-store",
+        signal: controller.signal,
+      }).then(async (response) => {
+        if (!response.ok) throw new Error(`Cart stock API error ${response.status}`);
+        return await response.json() as Record<string, number>;
+      }));
+    }
+    return Object.assign({}, ...await Promise.all(requests));
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", abort);
+    abort();
+  }
+}
+
 export async function getCategories(): Promise<Category[]> {
   const cats = await apiFetch<Category[]>("/products/categories");
   return cats.map((c) => ({ ...c, name: cleanCategoryName(c.name) }));

@@ -1,6 +1,13 @@
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, model_validator
+from typing import Annotated
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from app.core.timeutil import UtcDatetime
+
+
+class CartStockIn(BaseModel):
+    product_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=36)]] = Field(
+        min_length=1, max_length=500,
+    )
 
 
 class CategoryOut(BaseModel):
