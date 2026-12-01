@@ -16,12 +16,12 @@ export default function AddToCartButton({ product }: { product: Product }) {
   const step = minOrderQty(product.attributes) ?? 1;
   const [qty, setQty] = useState(step);
   const [added, setAdded] = useState(false);
-  const outOfStock = !product.is_active || !product.available;
+  const outOfStock = !product.is_active || !product.available || product.stock <= 0;
   const inCart = items.find((i) => i.id === product.id)?.quantity ?? 0;
   // Подсказка о заказе сверх остатка. Считаем ИТОГ: что уже лежит в корзине + что набрано
   // в степпере (кнопка добавляет к имеющемуся) — иначе при полной корзине и маленьком
   // значении степпера предупреждение не показывалось бы.
-  const overStock = product.available && product.stock > 0 && inCart + qty > product.stock;
+  const overStock = !outOfStock && inCart + qty > product.stock;
 
   const setQtyRounded = (n: number) => setQty(Math.max(step, Math.round(n / step) * step));
 
@@ -42,16 +42,24 @@ export default function AddToCartButton({ product }: { product: Product }) {
         <StockWarningHint over={overStock} />
       </div>
       <div className="pdp__buy">
-        <div className="qty">
-          <button onClick={() => setQty((q) => Math.max(step, q - step))} disabled={qty <= step || outOfStock} aria-label="Меньше"><IconMinus /></button>
-          <QtyField value={qty} min={step} onCommit={setQtyRounded} disabled={outOfStock} />
-          <button onClick={() => setQty((q) => q + step)} disabled={outOfStock} aria-label="Больше"><IconPlus /></button>
-        </div>
-        <button className="btn btn--primary btn--lg" style={{ flex: 1 }} disabled={outOfStock} onClick={handleAdd}>
-          {outOfStock ? "Нет в наличии" : added ? "✓ Добавлено" : inCart > 0 ? "Добавить ещё" : "В корзину"}
-        </button>
+        {outOfStock ? (
+          <button className="btn btn--lg pdp__unavailable" type="button" disabled>
+            Нет в наличии
+          </button>
+        ) : (
+          <>
+            <div className="qty">
+              <button onClick={() => setQty((q) => Math.max(step, q - step))} disabled={qty <= step} aria-label="Меньше"><IconMinus /></button>
+              <QtyField value={qty} min={step} onCommit={setQtyRounded} />
+              <button onClick={() => setQty((q) => q + step)} aria-label="Больше"><IconPlus /></button>
+            </div>
+            <button className="btn btn--primary btn--lg" style={{ flex: 1 }} onClick={handleAdd}>
+              {added ? "✓ Добавлено" : inCart > 0 ? "Добавить ещё" : "В корзину"}
+            </button>
+          </>
+        )}
       </div>
-      {step > 1 && (
+      {!outOfStock && step > 1 && (
         <p style={{ margin: "var(--s-3) 0 0", fontSize: "var(--t-sm)", fontWeight: 600, color: "var(--accent)" }}>
           Продаётся кратно {step} шт. — добавляется партиями по {step}.
         </p>
