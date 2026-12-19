@@ -148,6 +148,8 @@ def _variant_path(name: str, size: str, st: os.stat_result) -> str:
     if wm:
         # Смена настроек знака или самого логотипа → другое имя → копии пересоздаются.
         tag = f".wm{_MARK_STYLE}-{wm[2]}-{wm[0]}-{round(wm[1] * 100)}-{_asset_version(wm[2])}"
+        if wm[2] == "stamp":
+            tag += "-square"  # старые печати привязаны к краям исходного фото
         if size not in SAVE_SIZES and wm[0] in ("corner", "bottom"):
             tag += f"-s{round(settings.MEDIA_WATERMARK_SIZE * 100)}"     # размер видимого знака
     return os.path.join(_variant_dir(), f"{stem}.{size}{tag}.{int(st.st_mtime)}-{st.st_size}{ext}")
@@ -174,20 +176,28 @@ def _stamp() -> Image.Image:
         return im.convert("RGBA")
 
 
-def _apply_stamp(img: Image.Image, opacity: float) -> None:
-    """Фиксированный правый нижний угол. На панорамах вписываем круг по высоте."""
-    dx, dy = round(img.width * 0.04), round(img.height * 0.04)
+def _apply_stamp(img: Image.Image, opacity: float) -> Image.Image:
+    """Повторяем квадратную рамку витрины (object-fit: contain) до нанесения печати."""
+    frame = max(img.size)
+    if img.width != img.height:
+        # Центрируем фото без обрезки и растяжения. У прозрачных WebP сохраняем альфу.
+        background = (0, 0, 0, 0) if img.mode == "RGBA" else "white"
+        square = Image.new(img.mode, (frame, frame), background)
+        square.paste(img, ((frame - img.width) // 2, (frame - img.height) // 2))
+        img = square
+    inset = round(frame * 0.04)
     share = min(max(settings.MEDIA_WATERMARK_SIZE, 0.05), 0.6)
-    side = min(round(img.width * share), img.height - 2 * dy)
+    side = round(frame * share)
     if side < 1:
-        return
+        return img
     mark = _stamp().resize((side, side), Image.Resampling.LANCZOS)
     mark.putalpha(mark.getchannel("A").point(lambda a: round(a * opacity)))
-    pos = (img.width - dx - side, img.height - dy - side)
+    pos = (frame - inset - side, frame - inset - side)
     if img.mode == "RGBA":
         img.alpha_composite(mark, dest=pos)
     else:
         img.paste(mark, pos, mark)
+    return img
 
 
 def _shape(im: Image.Image) -> Image.Image:
@@ -299,8 +309,7 @@ def _apply_watermark(img: Image.Image, mode: str, opacity: float, kind: str = "l
     icon, brand = kind == "icon", kind == "brand"
     try:
         if kind == "stamp":
-            _apply_stamp(img, opacity)
-            return img
+            return _apply_stamp(img, opacity)
         if icon:
             logo = _icon()
         else:

@@ -650,7 +650,7 @@ def stamp_settings(monkeypatch):
 def test_stamp_visible_variants(stamp_settings, size):
     media.save_image("stamp.png", _white((1200, 1200)))
     path = mv.get_variant("stamp.png", size)
-    assert "-stamp-corner-30-" in path and "-s24." in path
+    assert "-stamp-corner-30-" in path and "-square-s24." in path
     im = _open(path)
     w = im.width
     assert _region_changed(im, (round(w * .72), round(w * .72), w, w))
@@ -658,12 +658,26 @@ def test_stamp_visible_variants(stamp_settings, size):
     assert not _region_changed(im, (0, 0, round(w * .65), w))
 
 
-def test_stamp_geometry_and_opacity_on_transparent_image(stamp_settings):
-    im = Image.new("RGBA", (1000, 750))
-    mv._apply_watermark(im, *mv._watermark_mode("card"))
+@pytest.mark.parametrize("size", [(1000, 1000), (750, 1000), (1000, 750), (1000, 80), (81, 1000)])
+def test_stamp_geometry_and_opacity_on_transparent_image(stamp_settings, size):
+    im = mv._apply_watermark(Image.new("RGBA", size), *mv._watermark_mode("card"))
+    assert im.size == (1000, 1000)
     alpha = im.getchannel("A")
-    assert alpha.getbbox() == (720, 480, 960, 720)  # 240 px, отступы справа 40 и снизу 30
+    assert alpha.getbbox() == (720, 720, 960, 960)  # 240 px, оба отступа 40 px
     assert alpha.getextrema() == (0, round(255 * .30))
+
+
+@pytest.mark.parametrize("size", [(500, 301), (301, 500)])
+def test_stamp_centers_entire_photo_without_scaling(stamp_settings, size):
+    from PIL import ImageChops
+
+    photo = Image.new("RGB", size, (130, 60, 10))
+    result = mv._apply_stamp(photo, 0)
+    assert result.size == (500, 500)
+    x, y = ((500 - length) // 2 for length in size)
+    bounds = (x, y, x + size[0], y + size[1])
+    assert ImageChops.difference(result, Image.new("RGB", result.size, "white")).getbbox() == bounds
+    assert ImageChops.difference(result.crop(bounds), photo).getbbox() is None
 
 
 def test_stamp_is_fixed_and_preserves_save_cache(stamp_settings, monkeypatch):
@@ -671,12 +685,15 @@ def test_stamp_is_fixed_and_preserves_save_cache(stamp_settings, monkeypatch):
     media.save_image("p.png", _product_on_white(box=(600, 400, 1200, 800)))
     im = _open(mv.get_variant("p.png", "card"))
     assert not _region_changed(im, (0, 300, 410, 600))  # даже если справа товар
-    assert len(im.crop((650, 400, 860, 570)).getcolors(65536)) > 1
+    assert im.size == (900, 900)
+    assert _region_changed(im, (650, 780, 860, 864))  # часть печати на нижнем поле
     assert mv._watermark_mode("cat") is None and mv._watermark_mode("media") is None
     for size in mv.SAVE_SIZES:
         assert mv._watermark_mode(size)[2] == "brand"
         with monkeypatch.context() as patch:
             path = mv.get_variant("p.png", size)
+            saved = _open(path)
+            assert saved.width > saved.height  # пропорции скачиваемой копии прежние
             patch.setattr(settings, "MEDIA_WATERMARK", "off")
             assert mv.get_variant("p.png", size) == path
 
