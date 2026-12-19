@@ -59,9 +59,7 @@ mimetypes.add_type("image/webp", ".webp")
 # JPEG для og:image — его гарантированно понимают все соцсети и мессенджеры.
 VARIANTS: dict[str, tuple[int, str]] = {
     "thumb": (500, "WEBP"),    # каталог, корзина, оформление, миниатюры галереи
-    # 900, а не 1200: рамка фото на карточке ~365px (ПК) / ~343px (телефон) — 900 хватает и
-    # для Retina. Видимая копия без знака, поэтому чем она мельче, тем меньше ценность
-    # чистого фото, которое можно унести по прямому адресу.
+    # Рамка фото на карточке ~365px (ПК) / ~343px (телефон) — 900 хватает и для Retina.
     "card": (900, "WEBP"),     # большое фото на карточке товара
     "og": (1200, "JPEG"),      # превью ссылки в соцсетях/мессенджерах
     # Невидимый слой «для сохранения» поверх фото на карточке. JPEG, а не WebP: сохранённый
@@ -92,6 +90,7 @@ _LOGO_PATH = os.path.join(_ASSETS, "watermark-site-1gear.png")
 _VISIBLE_PATH = _LOGO_PATH
 # Значок вкладки (шестерёнка с домиком на белом круге) — вариант видимого знака «icon».
 _ICON_PATH = os.path.join(_ASSETS, "watermark-icon.png")
+_STAMP_PATH = os.path.join(_ASSETS, "watermark-stamp.png")
 
 # Не обрабатываем: SVG — вектор, GIF — может быть анимацией (копия её бы убила).
 _SKIP_EXT = {".svg", ".gif"}
@@ -119,10 +118,10 @@ def _variant_dir() -> str:
 
 
 def _watermark_mode(size: str) -> tuple[str, float, str] | None:
-    """Знак для этого размера: (расположение, непрозрачность, ``logo``/``icon``) или ``None``.
+    """Знак для этого размера: (расположение, непрозрачность, вид) или ``None``.
 
     Копии «для сохранения» — логотип в цветах бренда (``brand``); видимые — ``MEDIA_WATERMARK_MARK``
-    (``logo`` — серый логотип, по умолчанию; ``icon`` — только значок).
+    (``logo`` — серый логотип, ``icon`` — значок, ``stamp`` — круглая печать в углу).
     Маленькие превью (``thumb``) — без видимого знака, если не включён ``MEDIA_WATERMARK_THUMB``.
     """
     if size not in WATERMARKED:
@@ -133,7 +132,9 @@ def _watermark_mode(size: str) -> tuple[str, float, str] | None:
         mode, opacity, kind = settings.MEDIA_WATERMARK_SAVE, settings.MEDIA_WATERMARK_SAVE_OPACITY, "brand"
     else:
         mode, opacity = settings.MEDIA_WATERMARK, settings.MEDIA_WATERMARK_OPACITY
-        kind = "logo" if settings.MEDIA_WATERMARK_MARK == "logo" else "icon"
+        kind = "icon" if settings.MEDIA_WATERMARK_MARK == "icon" else "logo"
+        if settings.MEDIA_WATERMARK_MARK == "stamp" and mode == "corner":
+            kind = "stamp"
     if mode not in ("corner", "bottom", "center", "corners", "object"):
         return None
     return mode, min(max(opacity, 0.0), 1.0), kind
@@ -155,7 +156,8 @@ def _variant_path(name: str, size: str, st: os.stat_result) -> str:
 def _asset_version(kind: str) -> int:
     """Версия картинки знака (входит в имя копии): размер файла."""
     try:
-        return os.stat({"icon": _ICON_PATH, "logo": _VISIBLE_PATH}.get(kind, _LOGO_PATH)).st_size
+        paths = {"icon": _ICON_PATH, "logo": _VISIBLE_PATH, "stamp": _STAMP_PATH}
+        return os.stat(paths.get(kind, _LOGO_PATH)).st_size
     except OSError:
         return 0
 
@@ -164,6 +166,28 @@ def _asset_version(kind: str) -> int:
 def _icon() -> Image.Image:
     with Image.open(_ICON_PATH) as im:
         return im.convert("RGBA")
+
+
+@lru_cache(maxsize=1)
+def _stamp() -> Image.Image:
+    with Image.open(_STAMP_PATH, formats=("PNG",)) as im:
+        return im.convert("RGBA")
+
+
+def _apply_stamp(img: Image.Image, opacity: float) -> None:
+    """Фиксированный правый нижний угол. На панорамах вписываем круг по высоте."""
+    dx, dy = round(img.width * 0.04), round(img.height * 0.04)
+    share = min(max(settings.MEDIA_WATERMARK_SIZE, 0.05), 0.6)
+    side = min(round(img.width * share), img.height - 2 * dy)
+    if side < 1:
+        return
+    mark = _stamp().resize((side, side), Image.Resampling.LANCZOS)
+    mark.putalpha(mark.getchannel("A").point(lambda a: round(a * opacity)))
+    pos = (img.width - dx - side, img.height - dy - side)
+    if img.mode == "RGBA":
+        img.alpha_composite(mark, dest=pos)
+    else:
+        img.paste(mark, pos, mark)
 
 
 def _shape(im: Image.Image) -> Image.Image:
@@ -263,6 +287,7 @@ def _apply_watermark(img: Image.Image, mode: str, opacity: float, kind: str = "l
       * ``brand`` — тот же логотип с одной шестерёнкой в цветах бренда (копии «для сохранения»: их видит только
         тот, кто сохранил фото). На тёмном участке — белым, иначе синий пропадает;
       * ``icon`` — только значок (иконка вкладки, на белом круге).
+      * ``stamp`` — круглая печать с адресом сайта, всегда справа снизу.
 
     ``mode``: ``corner`` — внизу в свободном углу (справа; если там товар — слева; знак не
     «разрезается» краем товара, см. :func:`_corner_spot`); ``bottom`` — снизу по центру (обрезать можно только
@@ -273,6 +298,9 @@ def _apply_watermark(img: Image.Image, mode: str, opacity: float, kind: str = "l
     """
     icon, brand = kind == "icon", kind == "brand"
     try:
+        if kind == "stamp":
+            _apply_stamp(img, opacity)
+            return img
         if icon:
             logo = _icon()
         else:

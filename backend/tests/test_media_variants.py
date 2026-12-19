@@ -637,6 +637,50 @@ def test_mark_kind_in_variant_name(monkeypatch):
     assert mv.get_variant("w.png", "card") != logo_path
 
 
+@pytest.fixture
+def stamp_settings(monkeypatch):
+    monkeypatch.setattr(settings, "MEDIA_WATERMARK", "corner")
+    monkeypatch.setattr(settings, "MEDIA_WATERMARK_MARK", "stamp")
+    monkeypatch.setattr(settings, "MEDIA_WATERMARK_SIZE", 0.24)
+    monkeypatch.setattr(settings, "MEDIA_WATERMARK_OPACITY", 0.30)
+    monkeypatch.setattr(settings, "MEDIA_WATERMARK_THUMB", True)
+
+
+@pytest.mark.parametrize("size", ["thumb", "card", "og"])
+def test_stamp_visible_variants(stamp_settings, size):
+    media.save_image("stamp.png", _white((1200, 1200)))
+    path = mv.get_variant("stamp.png", size)
+    assert "-stamp-corner-30-" in path and "-s24." in path
+    im = _open(path)
+    w = im.width
+    assert _region_changed(im, (round(w * .72), round(w * .72), w, w))
+    assert not _region_changed(im, (0, 0, w, round(w * .65)))
+    assert not _region_changed(im, (0, 0, round(w * .65), w))
+
+
+def test_stamp_geometry_and_opacity_on_transparent_image(stamp_settings):
+    im = Image.new("RGBA", (1000, 750))
+    mv._apply_watermark(im, *mv._watermark_mode("card"))
+    alpha = im.getchannel("A")
+    assert alpha.getbbox() == (720, 480, 960, 720)  # 240 px, отступы справа 40 и снизу 30
+    assert alpha.getextrema() == (0, round(255 * .30))
+
+
+def test_stamp_is_fixed_and_preserves_save_cache(stamp_settings, monkeypatch):
+    monkeypatch.setattr(settings, "MEDIA_WATERMARK_SAVE", "corners")
+    media.save_image("p.png", _product_on_white(box=(600, 400, 1200, 800)))
+    im = _open(mv.get_variant("p.png", "card"))
+    assert not _region_changed(im, (0, 300, 410, 600))  # даже если справа товар
+    assert len(im.crop((650, 400, 860, 570)).getcolors(65536)) > 1
+    assert mv._watermark_mode("cat") is None and mv._watermark_mode("media") is None
+    for size in mv.SAVE_SIZES:
+        assert mv._watermark_mode(size)[2] == "brand"
+        with monkeypatch.context() as patch:
+            path = mv.get_variant("p.png", size)
+            patch.setattr(settings, "MEDIA_WATERMARK", "off")
+            assert mv.get_variant("p.png", size) == path
+
+
 def test_save_copy_keeps_full_logos_with_icon_visible(monkeypatch):
     """Видимый знак — значок, а сохраняемая копия — по-прежнему полные логотипы по углам."""
     monkeypatch.setattr(settings, "MEDIA_WATERMARK", "corner")
